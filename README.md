@@ -19,8 +19,6 @@ along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
 Port para Windows do preview HLE do firmware original TentacleOS. O projeto exibe a interface original do firmware em uma janela no PC, incluindo inicialização, telas de configuração, menu, ícones e imagens. O preview não exige o aparelho High Boy.
 
-**Nome sugerido para o repositório:** TentacleOS-PC-Preview
-
 > **Este é um port comunitário feito por Meresye. Não é um produto oficial da HighCode e não substitui nem altera o firmware para o aparelho físico.**
 
 ## Download para Windows
