@@ -1,0 +1,279 @@
+<!--
+Copyright (c) 2025 HIGH CODE LLC
+
+TentacleOS is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+
+TentacleOS is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
+-->
+
+# Bluetooth Service Component Documentation
+
+This component manages the Bluetooth Low Energy (BLE) functionality of the device using the Apache NimBLE stack. It provides a high-level API for initialization, lifecycle management, scanning, advertising, connection handling, and address randomization.
+
+## Overview
+
+- **Location:** `components/Service/bluetooth/`
+- **Main Header:** `include/bluetooth_service.h`
+- **Stack:** Apache NimBLE (via `nimble_port`)
+- **Dependencies:** `nvs_flash`, `storage_assets`, `cJSON`, `esp_random`
+
+## API Functions
+
+### Initialization & Lifecycle
+
+The service lifecycle is split into initialization (resource allocation) and start (execution).
+
+#### `bluetooth_service_init`
+```c
+esp_err_t bluetooth_service_init(void);
+```
+Allocates resources and prepares the BLE stack.
+- Initializes NVS.
+- Initializes the NimBLE port.
+- Configures GAP callbacks and loads persistent device configuration.
+- Does **not** start the background task.
+
+#### `bluetooth_service_start`
+```c
+esp_err_t bluetooth_service_start(void);
+```
+Spawns the NimBLE host task and waits (up to 10s) for the controller to synchronize.
+
+#### `bluetooth_service_stop`
+```c
+esp_err_t bluetooth_service_stop(void);
+```
+Stops the NimBLE host task. The service is "paused", but resources remain allocated in memory.
+
+#### `bluetooth_service_deinit`
+```c
+esp_err_t bluetooth_service_deinit(void);
+```
+Completely shuts down the stack and frees all allocated memory and semaphores.
+
+#### `Status Checks`
+- `bluetooth_service_is_initialized()`: Returns `true` if resources are allocated.
+- `bluetooth_service_is_running()`: Returns `true` if the host task is active.
+
+### Scanning
+
+#### `bluetooth_service_scan`
+```c
+void bluetooth_service_scan(uint32_t duration_ms);
+```
+Performs a blocking discovery procedure for the specified duration. Results are stored in an internal cache.
+
+#### `Scan Results`
+- `bluetooth_service_get_scan_count()`: Returns the number of unique devices found.
+- `bluetooth_service_get_scan_result(uint16_t index)`: Returns a pointer to a `bluetooth_service_scan_result_t` structure containing name, RSSI, and MAC address.
+
+### Sniffer & Tracker
+
+#### `bluetooth_service_start_sniffer`
+```c
+typedef void (*bluetooth_service_sniffer_cb_t)(
+    const uint8_t *addr, uint8_t addr_type, int rssi, const uint8_t *data, uint16_t len);
+
+esp_err_t bluetooth_service_start_sniffer(bluetooth_service_sniffer_cb_t cb);
+```
+Starts a passive BLE sniffer (raw advertisement capture). `cb` is invoked for each received advertisement with the advertiser address, address type, RSSI, and the raw advertisement bytes.
+
+#### `bluetooth_service_stop_sniffer`
+```c
+void bluetooth_service_stop_sniffer(void);
+```
+Stops the BLE sniffer.
+
+On the integrated P4 build, the service proxies stream callbacks from the C5
+through the SPI polling task. C5 receives advertisements through the NimBLE host
+task; neither callback runs in an ISR. Both application sniffers use
+`xTaskCreatePinnedToCoreWithCaps`: their stack and packet storage are in
+PSRAM while the SDK task control block and queue control are internal.
+Allocation, task creation and service-start failure unwind all acquired
+resources. Stop detaches late packet producers before releasing queue storage
+and uses the matching SDK task deletion API. The Exposure view permits reset
+and empty-result queries before initialization, checks mutex allocation, and
+leaves a failed start retryable. These are covered by
+`tools/highboy/tests/test_ble_ui_lifecycle.py`, including the C5 path that formerly
+passed a PSRAM TCB to `xTaskCreateStatic` and asserted on the device. Mocks do not establish RF capture
+quality. UI BACK uses the router's close hook once for detection screens.
+
+C5 enables the advertisement stream when binding a valid session and disables
+it on stop, session loss or failed startup. A running NimBLE scan alone does not
+enable the bridge stream; omitting this gate left the P4 frame count at zero.
+The lifecycle test checks stream ownership through repeated session cleanup.
+
+#### `bluetooth_service_start_tracker`
+```c
+typedef void (*bluetooth_service_tracker_cb_t)(int rssi);
+
+esp_err_t bluetooth_service_start_tracker(const uint8_t *addr, bluetooth_service_tracker_cb_t cb);
+```
+Starts RSSI tracking for a specific BLE device (6-byte `addr`). `cb` is invoked with the RSSI of the tracked device on each update.
+
+#### `bluetooth_service_stop_tracker`
+```c
+void bluetooth_service_stop_tracker(void);
+```
+Stops the RSSI tracker.
+
+### Advertising Management
+
+#### `bluetooth_service_start_advertising` / `stop_advertising`
+Standard connectable advertising using the configured device name. Advertising automatically restarts on disconnection.
+
+### Connection Management
+
+#### `bluetooth_service_connect`
+```c
+esp_err_t bluetooth_service_connect(const uint8_t *addr,
+                                    uint8_t addr_type,
+                                    int (*cb)(struct ble_gap_event *event, void *arg));
+```
+Initiates a BLE connection to a remote device. `addr` is the 6-byte target address, `addr_type` its address type, and `cb` a GAP event callback that receives connection events for this link.
+
+#### `bluetooth_service_disconnect_all`
+```c
+void bluetooth_service_disconnect_all(void);
+```
+Terminates all active GAP connections.
+
+#### `bluetooth_service_get_connected_count`
+```c
+int bluetooth_service_get_connected_count(void);
+```
+Returns the number of currently connected peers (tracked internally).
+
+### Address Management
+
+#### `bluetooth_service_get_mac`
+```c
+void bluetooth_service_get_mac(uint8_t *mac);
+```
+Copies the 6-byte current identity address into the provided buffer.
+
+#### `bluetooth_service_get_own_addr_type`
+```c
+uint8_t bluetooth_service_get_own_addr_type(void);
+```
+Returns the current address type (e.g., Public, Random Static) used by the stack.
+
+#### `bluetooth_service_set_random_mac`
+```c
+esp_err_t bluetooth_service_set_random_mac(void);
+```
+Generates and sets a new **Random Static Address**. This stops active advertising and switches the address type to `BLE_OWN_ADDR_RANDOM`.
+
+### Power Management
+
+#### `bluetooth_service_set_max_power`
+Sets TX power to `ESP_PWR_LVL_P9` (+9dBm) for advertising and connections.
+
+### Configuration & Persistence
+
+#### `bluetooth_service_save_announce_config`
+```c
+esp_err_t bluetooth_service_save_announce_config(const char *name, uint8_t max_conn);
+```
+Saves the main device announcement settings (Device Name) to `/assets/config/bluetooth/ble_announce.conf`.
+
+#### `bluetooth_service_load_spam_list`
+```c
+esp_err_t bluetooth_service_load_spam_list(char ***list, size_t *count);
+```
+Loads a list of beacon names/payloads from `/assets/config/bluetooth/beacon_list.conf` used for specific application logic (e.g., spam functions).
+- **Memory:** Allocates an array of strings. The caller **must** free this memory using `bluetooth_service_free_spam_list`.
+
+#### `bluetooth_service_save_spam_list`
+```c
+esp_err_t bluetooth_service_save_spam_list(const char * const *list, size_t count);
+```
+Saves a list of strings to the beacon configuration file.
+
+#### `bluetooth_service_free_spam_list`
+```c
+void bluetooth_service_free_spam_list(char **list, size_t count);
+```
+Helper function to safely free the memory allocated by `bluetooth_service_load_spam_list`.
+
+## Internal Implementation Details
+
+### Connection Tracking
+The service maintains an internal array (`connection_handles`) of active peers. This is updated via `BLE_GAP_EVENT_CONNECT` and `BLE_GAP_EVENT_DISCONNECT` in the GAP event handler to allow mass disconnection and status reporting without relying on private NimBLE headers.
+
+### Event Handling
+- `BLE_GAP_EVENT_DISC`: Parsed advertisement data to populate the scan results cache.
+- `BLE_GAP_EVENT_DISC_COMPLETE`: Signals the completion of the scan via a semaphore.
+- `BLE_GAP_EVENT_CONNECT/DISCONNECT`: Logs events and manages the connection tracking list.
+
+### Configuration Files
+- `assets/config/bluetooth/ble_announce.conf`: Device name and connection limits.
+- `assets/config/bluetooth/beacon_list.conf`: Payload list for BLE spam functions.
+
+## Integrated HID and radio ownership
+
+C5 HID supports keyboard and mouse input reports with separate report IDs and
+report-reference descriptors. HID services must be registered before starting
+the NimBLE host; repeated registration in the same lifecycle is idempotent.
+The implementation advertises Report Protocol rather than providing Boot
+Protocol. Service ownership must be released before another BLE application,
+including Muse pairing or host-link BLE, takes over the stack.
+
+P4 scanning workers remain pinned to `SYS_CORE_RADIO` using `sys_prio.h`.
+HID interoperability, pairing and switching between owners require device tests.
+
+The native mouse UI calls `ble_hid_send_mouse()` on P4. The bridge sends the
+buttons, signed X/Y deltas and wheel to `SPI_ID_BT_HID_SEND_MOUSE`; C5 dispatches
+them to the NimBLE HID mouse report. The companion screen starts host-link BLE
+on demand and marks the session linked only after
+`host_link_sec_is_authenticated()` succeeds. Its [v2 pairing](../host_link/pairing.md) uses ephemeral X25519, transcript-bound
+PSK proofs and a physical code-confirmation flow before authentication.
+
+The [remote GATT explorer](../gatt/README.md) now scans real targets, discovers
+remote services/characteristics and reads permitted attributes through C5.
+Its P4 UI uses a background worker and bounded snapshots. C5 performs operations
+on its NimBLE queue, rejects competing radio operations while owned, expires the
+connection lease and releases NPL resources before port deinitialization.
+The previous static reference catalog and C5 JSON-only result path are replaced.
+Device interoperability and the physical integration matrix remain unverified.
+
+## BLE advertising device catalogs
+
+The existing BLE advertising generators use the [device catalog](DEVICE_CATALOG.md)
+for Fast Pair, Samsung Watch/Buds and Apple Proximity Pair. The catalog documents
+upstream attribution, packet compatibility and the offline regression command.
+
+## Screen shutdown on High Boy
+
+Sniffer, tracker, skimmer, exposure, device tracking, spam, flood and keyboard
+screens register their stop functions with the UI manager. Stop now runs on
+normal navigation, shutdown and application handover, rather than relying only
+on BACK or a later timer tick. The affected passive/session screens remove their
+timers, stop their operation and request BLE deinitialization; a failed shutdown
+is logged. Keyboard shutdown also removes both UI timers.
+
+The standalone scanner releases a stack it initialized after copying the scan
+results, including startup failure. A stack already initialized by another user
+is retained. C5 refuses generic STOP/DEINIT during an active session or async
+scan, preventing late cleanup from tearing down an operation that now owns BLE.
+HID DEINIT stops advertising/connections and releases the generic stack/service
+table when idle. The P4 cached running indicator is cleared after successful
+deinitialization. Radio settings remain an explicit persistent control.
+
+The advertiser waits for its startup worker to finish before teardown; it no
+longer launches an independent stop task that can race the next screen. Mouse
+cleanup removes both timers and releases HID, except when moving between its
+pairing and control screens, which intentionally share the connection. C5
+clears advertising intent and old scan callbacks during deinit. Routine BLE
+startup/result-list diagnostics are DEBUG to preserve P4 flash space.
+Run `python3 tools/bluetooth/test_screen_cleanup.py` for timer/operation cleanup
+and repeated-stop regression checks.

@@ -1,0 +1,52 @@
+# Copyright (c) 2025 HIGH CODE LLC
+#
+# TentacleOS is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# TentacleOS is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
+
+# Local build and generated firmware assets
+/build/
+/firmware_p4/temp/
+/firmware_p4/build/
+/firmware_c5/build/
+/firmware_p4/managed_components/
+/firmware_c5/managed_components/
+/tools/png_to_bin/lvgl-env/
+
+# Runtime state and private development material
+/firmware_p4/assets/storage/
+/firmware_c5/assets/storage/
+/tools/app_sdk/keys/
+/integration/
+/AGENTS.md
+*.psk
+*.key
+*.pem
+*.p12
+*.pfx
+*.dmp
+*.etl
+*.log
+.env
+.env.*
+!.env.example
+
+# Editor and operating-system files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Preserve the published Windows package while ignoring generated releases
+/release/*
+!/release/TentacleOS-PC-Preview-Windows-x64-v1.0.6.zip

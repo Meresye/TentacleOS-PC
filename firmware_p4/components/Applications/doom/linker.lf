@@ -1,0 +1,37 @@
+# Copyright (c) 2025 HIGH CODE LLC
+#
+# TentacleOS is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# TentacleOS is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
+
+# Move the DOOM engine's large static .bss/.common out of scarce internal SRAM
+# and into PSRAM. libdoom.a parks ~300 KB in internal RAM at link time (visplanes
+# ~85 KB, openings ~41 KB, ticdata, viewangletox, drawsegs, zlight, vissprites,
+# ...), which starves the whole system to ~14 KB free internal — so entering DOOM
+# fails to get the ST7789 SPI-DMA bounce buffer ("Failed to allocate priv TX
+# buffer") and every blit dies.
+#
+# These are CPU-only renderer scratch buffers (the real double framebuffer is
+# malloc'd in PSRAM already), so PSRAM placement is safe — no DMA touches them.
+# Only .bss/.common move; initialized .data (states, mobjinfo, S_sfx) stays
+# internal. Requires CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y for the
+# extern_ram region to exist.
+
+[scheme:doom_extram]
+entries:
+    bss -> extern_ram
+    common -> extern_ram
+
+[mapping:doom]
+archive: libdoom.a
+entries:
+    * (doom_extram)

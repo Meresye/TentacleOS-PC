@@ -1,0 +1,278 @@
+<!--
+Copyright (c) 2025 HIGH CODE LLC
+
+TentacleOS is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+
+TentacleOS is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
+-->
+
+# Console Service Component
+
+The Console Service provides an interactive command-line interface (CLI) for the TentacleOS Highboy. It allows users to manage files, configure system settings, and execute Wi-Fi attacks directly via USB Serial or UART.
+
+It is built on top of the ESP-IDF `esp_console` component and uses `linenoise` for line editing and `argtable3` for argument parsing.
+
+## Accessing the Console
+
+Connect the Highboy to a computer via USB. Use a serial terminal program (e.g., Putty, Screen, minicom) with the following settings:
+- **Baud Rate:** 115200 (default)
+- **Data Bits:** 8
+- **Parity:** None
+- **Stop Bits:** 1
+
+The prompt `highboy>` indicates the system is ready.
+
+## Editing UART input
+
+This is an ESP-IDF command console with line editing, history and command
+completion. It does not implement Bash/zsh syntax, pipelines or shell scripts.
+Use an ANSI/VT100-capable serial terminal with local echo disabled.
+
+Backspace accepts both BS (`0x08`) and DEL (`0x7f`). Repeated Backspace, arrows,
+Home/End and Ctrl editing keys follow the editor path even when UART bytes
+arrive together. The fast-paste path is reserved for printable bytes inserted
+at the end of the line; printable input in the middle uses ordinary insertion.
+The existing 512-byte command-line buffer retains its 511-byte text limit.
+
+The pinned P4 SDK's original timing heuristic treated any non-Enter byte read
+within 30 ms as pasted text. It could insert repeated Backspace/control bytes
+literally and drop text inserted in the middle of a line. P4 CMake now selects
+a generated, narrowly patched copy of that one SDK source. The installed SDK
+is not modified; its exact original SHA-256 is required before generation,
+and only the console component's source entry is replaced. Original third-party
+notices are retained. This also applies to the isolated P4 security build;
+it does not change security settings or the C5's separate Muse console.
+
+```sh
+python3 tools/console/test_console.py --idf "$HIGHBOY_P4_IDF_PATH" \
+  --build firmware_p4/build_highboy
+```
+
+The host test first reproduces the unmodified SDK's rapid-DEL failure, then
+runs the actual corrected editor with ASan/UBSan: fast and slow BS/DEL,
+deletion past empty/full lines, arrows, middle insertion, Home/End, Ctrl editing
+and bounded pastes. Its UART bytes, timing and output are explicit fixtures.
+The optional `--build` check also requires the compilation database to select
+exactly the generated corrected source. CI runs both checks in the P4 build job.
+Physical terminal/adapter behavior and asynchronous log interference still
+require device acceptance.
+
+## Available Commands
+
+### System Commands
+
+| Command | Description | Usage |
+| :--- | :--- | :--- |
+| `help` | Lists all available commands. | `help [command]` |
+| `free` | Displays free internal and PSRAM (SPIRAM) memory, current and minimum. | `free` |
+| `tasks` | Lists running FreeRTOS tasks (state, priority, stack high-water, num). | `tasks` |
+| `stack` | Stack budget report: allocated vs high-water free per task, with reclaim/low flags. | `stack` |
+| `date` | Shows the UTC wall-clock (with sync state and source), or sets it. | `date [<YYYY-MM-DD> <HH:MM:SS>]` |
+| `ip` | Shows current network interfaces (IP, Mask, GW, MAC) for STA and AP. | `ip` |
+| `reboot` | Reboots the Highboy (P4). | `reboot` |
+| `firstboot` | Clears the first-boot onboarding + screen-tips flags so they run on the next reset. | `firstboot` |
+| `capprep` | Skips onboarding (wizard + tips) and restarts clean, for screen capture. | `capprep` |
+
+### External UART GPS (`gps`)
+
+Receive-only GY-GPS6MV2/NEO-6 NMEA test on UART1, GPIO12 (schematic header
+pin 13). This deliberately leaves UART0/CP2105 and the console usable.
+See [GPS wiring and commands](../gps/README.md).
+
+| Command | Result |
+| --- | --- |
+| `gps --geo` | Wait up to 15 seconds for a fresh GGA fix; print decimal latitude/longitude |
+| `gps --info` | Print the next valid GGA status, UTC, satellites, HDOP and altitude; report no fix explicitly |
+| `gps --raw --timeout 10` | Print received NMEA lines for 10 seconds, including lines with bad checksums for diagnosis |
+| `gps --geo --baud 9600 --timeout 120` | Select baud and acquisition timeout (1-120 seconds) |
+
+### File System Commands
+
+| Command | Description | Usage |
+| :--- | :--- | :--- |
+| `ls` | Lists directory contents. | `ls [-j] [path]`<br>`-j`: Output as JSON |
+| `cd` | Changes current working directory. | `cd <path>` |
+| `pwd` | Prints current working directory. | `pwd` |
+| `cat` | Prints file content to console. | `cat <file>` |
+
+### Wi-Fi Commands (`wifi`)
+
+The `wifi` command is a wrapper for all wireless functions.
+
+| Subcommand | Description | Arguments | Example |
+| :--- | :--- | :--- | :--- |
+| `scan` | Scans for Wi-Fi networks. | None | `wifi scan` |
+| `connect` | Connects to an Access Point. | `-s <ssid>`: Target SSID<br>`-p <pass>`: Password (optional) | `wifi connect -s "MyWifi" -p "1234"` |
+| `ap` | Configures the Highboy Hotspot. | `-s <ssid>`: New SSID<br>`-p <pass>`: New Password | `wifi ap -s "FreeWiFi"` |
+| `config` | Advanced Wi-Fi settings. | `-e <0/1>`: Enable/Disable<br>`-i <ip>`: Set Static IP<br>`-m <max>`: Max clients | `wifi config -e 1 -m 8` |
+| `spam` | Starts Beacon Spam attack. | `-r`: Random SSIDs<br>`-l`: Use `beacon_list.json`<br>`-s`: Stop attack | `wifi spam -r` |
+| `deauth` | Starts Deauthentication attack. | `-t <mac>`: Target BSSID<br>`-c <ch>`: Channel<br>`-s`: Stop attack | `wifi deauth -t AA:BB:CC... -c 6` |
+| `sniff` | Starts Packet Sniffer. | `-t <type>`: beacon, probe, pwn, raw<br>`-c <ch>`: Channel (0=Hop)<br>`-f <file>`: Save to SD<br>`-v`: Verbose (print)<br>`-s`: Stop | `wifi sniff -t beacon -v` |
+| `probe` | Monitors Probe Requests. | `start` / `-s` (Stop) | `wifi probe start` |
+| `clients` | Scans connected clients (sniffer). | `start` / `-s` (Stop) | `wifi clients start` |
+| `target` | Monitors specific target activity. | `-t <mac>`: Target MAC<br>`-c <ch>`: Channel<br>`-s`: Stop | `wifi target -t AA:BB... -c 6` |
+| `evil` | Starts Evil Twin (Captive Portal). | `-s <ssid>`: Fake AP Name<br>`-s`: Stop (use --stop flag) | `wifi evil -s "Google Free"` |
+| `portscan`| Scans TCP/UDP ports on target. | `-i <ip>`: Target IP<br>`-min`: Start Port<br>`-max`: End Port | `wifi portscan -i 192.168.1.1` |
+| `status` | Shows active attacks and state. | None | `wifi status` |
+
+### BadUSB Commands (`badusb`)
+
+HID injection via DuckyScript. Hint: `badusb <run|type|layout|stop|status> ...`.
+
+| Subcommand | Description | Arguments | Example |
+| :--- | :--- | :--- | :--- |
+| `run` | Runs a DuckyScript. | `-a <name>`: internal asset (under `bad_usb_scripts/`)<br>`-f <path>`: script from SD card<br>`-b`: send over Bluetooth HID instead of USB (waits for a host to pair) | `badusb run -a rickroll.txt`<br>`badusb run -f /sdcard/p.txt -b` |
+| `type` | Types a literal string over HID. | `<text...>` | `badusb type hello world` |
+| `layout` | Sets the keyboard layout. | `<us\|abnt2>` | `badusb layout abnt2` |
+| `stop` | Aborts the running script (stops at the next line). | None | `badusb stop` |
+| `status` | Shows whether the USB host has mounted the device. | None | `badusb status` |
+
+### Host Link Commands (`hostlink`)
+
+Companion (BLE) host-link pairing and status.
+
+| Subcommand | Description | Arguments | Example |
+| :--- | :--- | :--- | :--- |
+| `psk` | Shows the pairing PSK to provision the companion app. | None | `hostlink psk` |
+| `regen` | Generates a new PSK (invalidates existing pairings), then prints it. | None | `hostlink regen` |
+| `ble` | Turns companion BLE advertising on/off. | `<on\|off>` | `hostlink ble on` |
+| `status` | Shows the companion session (authenticated) and BLE connection state. | None | `hostlink status` |
+
+### C5 Co-processor Commands (`c5`)
+
+Manages the C5 radio co-processor over the SPI bridge (and UART for recovery).
+
+| Subcommand | Description | Example |
+| :--- | :--- | :--- |
+| `ota <spi\|uart>` | Pushes the C5 image; control on SPI, image bytes over SPI (default) or UART. | `c5 ota spi` |
+| `ping` | Pings the running C5 over the SPI bridge. | `c5 ping` |
+| `info` | Reads the C5 chip info over the SPI bridge. | `c5 info` |
+| `sync` | Re-probes and reconnects the bridge (e.g. after a C5 reboot). | `c5 sync` |
+| `reboot` | Reboots the running C5 over the SPI bridge (deferred ack; run `c5 sync` after). | `c5 reboot` |
+| `download` | Asks the running C5 to enter ROM download mode (over SPI). | `c5 download` |
+| `rom` | Serial-flashes a C5 already in download mode (recovery). | `c5 rom` |
+| `passthrough` | Bridges host `esptool` to the C5 (never returns; reboot/BACK exits). | `c5 passthrough` |
+| `release` | Tri-states the C5 UART lines for an external programmer. | `c5 release` |
+
+### Infrared Commands (`ir`)
+
+RMT-backed IR receive/transmit. The `rx`/`send` channels are brought up on demand and released after each operation; `flash` stays on until turned off.
+
+| Subcommand | Description | Arguments | Example |
+| :--- | :--- | :--- | :--- |
+| `rx` | Waits for one IR frame and decodes it. | `[timeout_ms]` (default 5000) | `ir rx 10000` |
+| `send` | Transmits a code (address/command accept `0x` hex). | `<proto> <addr> <cmd> [repeat]` | `ir send NEC 0x00 0x45` |
+| `flash` | Drives the IR emitter at full power (torch) / off. | `<on\|off>` | `ir flash on` |
+
+### Hardware / Diagnostics
+
+| Command | Description | Usage |
+| :--- | :--- | :--- |
+| `battery` | Shows battery/charger (BQ25896) status: SoC (raw + smoothed), voltage, charge state, VBUS source and limits, faults. | `battery` |
+| `i2cscan` | Scans the I2C bus (`0x08`-`0x77`) and lists responding addresses. | `i2cscan` |
+
+### UI / Screen Commands
+
+Debug/capture helpers registered as top-level commands (from the screen command group). Used for automated screenshotting and UI navigation.
+
+| Command | Description | Usage |
+| :--- | :--- | :--- |
+| `goto` | Switches the UI to a screen by enum id. | `goto <id>` (1..`SCREEN_COUNT`-1) |
+| `key` | Injects a simulated button press. | `key <idx> [-t <ms>]`<br>idx: 0=UP 1=DOWN 2=LEFT 3=RIGHT 4=OK 5=BACK; hold default 120 ms |
+| `screenshot` | Captures one complete refresh as base64 RGB565 strips or RLE. | `screenshot [id] [-r]` (optionally switch to `id` first) |
+
+Navigation (`goto` and the optional capture screen ID) queues a checked callback
+on the graphics task. Screen changes can render recent-view previews, so they
+must not run on the smaller console stack. A queue failure leaves the current
+view unchanged and returns an error.
+
+Capture also queues a callback on the graphics task (16 KiB stack), not the console
+task (8 KiB). The callback invalidates and synchronously refreshes under the UI lock,
+then detaches the strip sink before releasing that lock. Timer-driven partial
+redraws cannot overwrite parts of the collected frame between refresh and
+teardown. Every row must have full-width coverage before an image is emitted.
+Encoding and serial transfer happen on the console after releasing the UI lock.
+The bounded RLE/base64 scratch buffers live in PSRAM, are freed on completion or
+encoding failure, and never fall back to internal RAM. Host tests enforce a
+1 KiB command frame budget and exercise queue/allocation failures, wide RLE rows,
+delta ownership and UART restoration. Device qualification also checks stack
+headroom during repeated navigation and capture.
+A timed-out queued callback is cancelled under the lock before its PSRAM frame
+is freed; failure to reacquire the lock retains ownership for later cleanup.
+
+## Developing New Commands
+
+To add a new command to the console, follow these steps:
+
+1.  **Create a source file:** Create `commands/cmd_mycommand.c`.
+2.  **Define Arguments:** Use `argtable3` structs to define parameters.
+3.  **Implement Handler:** Create a static function `int cmd_mycommand(int argc, char **argv)`.
+4.  **Register:** Create a public registration function and call `esp_console_cmd_register`.
+5.  **Hook:** Call your registration function in `console_service.c`.
+
+### Example Template
+
+```c
+#include "console_service.h"
+#include "esp_console.h"
+#include "argtable3/argtable3.h"
+
+static struct {
+    struct arg_str *message;
+    struct arg_end *end;
+} echo_args;
+
+static int cmd_echo(int argc, char **argv) {
+    int nerrors = arg_parse(argc, argv, (void **)&echo_args);
+    if (nerrors != 0) {
+        arg_print_errors(stderr, echo_args.end, "echo");
+        return 1;
+    }
+    printf("Echo: %s\n", echo_args.message->sval[0]);
+    return 0;
+}
+
+void register_echo_command(void) {
+    echo_args.message = arg_str1(NULL, NULL, "<msg>", "Message to print");
+    echo_args.end = arg_end(1);
+
+    const esp_console_cmd_t echo_cmd = {
+        .command = "echo",
+        .help = "Print a message",
+        .func = &cmd_echo,
+        .argtable = &echo_args
+    };
+    ESP_ERROR_CHECK(esp_console_cmd_register(&echo_cmd));
+}
+```
+
+
+## File path limits
+
+`cd`, `ls` and `cat` reject resolved paths longer than 511 bytes with a nonzero
+command result before accessing the filesystem. Relative paths include the
+current directory and separator in this limit. Failed `cd` leaves the current
+directory unchanged; `/`, `.`, `..` and `ls` without an argument remain supported.
+Listing also fails cleanly if an entry path cannot fit or its metadata cannot
+be read, rather than reporting uninitialized metadata.
+
+`badusb run -a` rejects an oversized asset path before USB/BLE initialization.
+The 128-byte asset buffer accepts at most 127 path bytes including its prefix.
+Host regression: `python3 tools/console/test_paths.py` (managed cJSON required).
+
+## SD reformatting
+
+`sd status` reports the mounted card and its filesystem. `sd toexfat` prints the
+formatting warning without changing data. `sd toexfat --yes` reformats the mounted
+card as exFAT and erases all files, including when it is already exFAT. Leave USB
+Storage and stop applications using the card before formatting. An unmounted card
+is rejected. This command does not diagnose or fix USB transport failures.
